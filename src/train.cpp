@@ -2,10 +2,10 @@
 
 #include "espcn/common.h"
 #include "espcn/dataset.h"
+#include "espcn/metrics.h"
 #include "espcn/model.h"
 #include "espcn/scheduler.h"
 
-#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -44,20 +44,18 @@ class AutocastGuard {
   at::ScalarType prev_dtype_;
 };
 
-static double mse_to_psnr(double mse) {
-  return 10.0 * std::log10(1.0 / mse);
-}
-
-static void save_checkpoint(const Config& cfg, const ESPCN& model, int epoch) {
+static std::string save_checkpoint(const Config& cfg, const ESPCN& model, int epoch) {
   const auto name = run_name(cfg);
   const auto out_dir = std::filesystem::path(cfg.model_dir) / name;
   std::filesystem::create_directories(out_dir);
   const std::string path = (out_dir / (name + "_ckp" + std::to_string(epoch) + ".pt")).string();
   torch::save(model, path);
   std::cout << "  Saved checkpoint: " << path << "\n";
+  return path;
 }
 
 int run_train(const Config& cfg) {
+  ensure(cfg.epochs > 0, "epochs must be positive");
   torch::manual_seed(cfg.seed);
   torch::set_num_threads(cfg.threads);
 
@@ -68,7 +66,7 @@ int run_train(const Config& cfg) {
 
   if (!cfg.checkpoint.empty()) {
     std::cout << "Loading checkpoint: " << cfg.checkpoint << "\n";
-    torch::load(model, cfg.checkpoint);
+    torch::load(model, cfg.checkpoint, device);
     model->to(device);
   }
 
@@ -83,16 +81,13 @@ int run_train(const Config& cfg) {
 
   auto train_ds = Bsd500Dataset(cfg, Bsd500Dataset::Split::Train).map(torch::data::transforms::Stack<>());
   auto val_ds = Bsd500Dataset(cfg, Bsd500Dataset::Split::Val).map(torch::data::transforms::Stack<>());
-  auto test_ds = Bsd500Dataset(cfg, Bsd500Dataset::Split::Test).map(torch::data::transforms::Stack<>());
 
   auto train_loader = torch::data::make_data_loader<torch::data::samplers::RandomSampler>(
       std::move(train_ds), torch::data::DataLoaderOptions().batch_size(cfg.batch).workers(cfg.num_workers));
   auto val_loader = torch::data::make_data_loader<torch::data::samplers::SequentialSampler>(
       std::move(val_ds), torch::data::DataLoaderOptions().batch_size(cfg.test_batch).workers(cfg.num_workers));
-  auto test_loader = torch::data::make_data_loader<torch::data::samplers::SequentialSampler>(
-      std::move(test_ds), torch::data::DataLoaderOptions().batch_size(cfg.test_batch).workers(cfg.num_workers));
-
-  double best_psnr = -1e9;
+  double best_psnr = -std::numeric_limits<double>::infinity();
+  std::string best_checkpoint;
   int slowdown = 0;
 
   // OneCycleLR: mimic Python Settings() usage (step per batch).
@@ -155,44 +150,11 @@ int run_train(const Config& cfg) {
       it += 1;
     }
 
-    // Validation
-    model->eval();
-    torch::InferenceMode guard(true);
-    double sum_val = 0.0;
-    std::size_t vit = 0;
-    for (auto& batch : *val_loader) {
-      auto x = batch.data.to(device, /*non_blocking=*/cfg.cuda);
-      auto y = batch.target.to(device, /*non_blocking=*/cfg.cuda);
-      if (cfg.channels_last) {
-        x = x.contiguous(torch::MemoryFormat::ChannelsLast);
-        y = y.contiguous(torch::MemoryFormat::ChannelsLast);
-      }
-      auto out = model->forward(x);
-      sum_val += torch::mse_loss(out, y).item<double>();
-      vit += 1;
-    }
-
+    const auto validation = evaluate(model, *val_loader, cfg, device);
     const double avg_loss = (it == 0) ? 0.0 : (sum_loss / static_cast<double>(it));
-    const double avg_val = (vit == 0) ? 0.0 : (sum_val / static_cast<double>(vit));
-    std::cout << "Epoch " << epoch << "/" << cfg.epochs << " loss=" << avg_loss << " val=" << avg_val << "\n";
-
-    // Test PSNR
-    double sum_psnr = 0.0;
-    std::size_t tn = 0;
-    for (auto& batch : *test_loader) {
-      auto x = batch.data.to(device, /*non_blocking=*/cfg.cuda);
-      auto y = batch.target.to(device, /*non_blocking=*/cfg.cuda);
-      if (cfg.channels_last) {
-        x = x.contiguous(torch::MemoryFormat::ChannelsLast);
-        y = y.contiguous(torch::MemoryFormat::ChannelsLast);
-      }
-      auto out = model->forward(x);
-      const double mse = torch::mse_loss(out, y).item<double>();
-      sum_psnr += mse_to_psnr(mse);
-      tn += 1;
-    }
-    const double avg_psnr = (tn == 0) ? 0.0 : (sum_psnr / static_cast<double>(tn));
-    std::cout << "  Test avg PSNR: " << avg_psnr << " dB\n";
+    const double avg_psnr = validation.mean_psnr();
+    std::cout << "Epoch " << epoch << "/" << cfg.epochs << " loss=" << avg_loss
+              << " val=" << validation.mean_mse() << " val_psnr=" << avg_psnr << " dB\n";
 
     const double delta = avg_psnr - best_psnr;
     if (delta < cfg.psnr_delta) {
@@ -203,16 +165,24 @@ int run_train(const Config& cfg) {
 
     if (avg_psnr > best_psnr) {
       best_psnr = avg_psnr;
-      save_checkpoint(cfg, model, epoch);
+      best_checkpoint = save_checkpoint(cfg, model, epoch);
     } else if (cfg.checkpoint_frequency > 0 && (epoch % cfg.checkpoint_frequency) == 0) {
       save_checkpoint(cfg, model, epoch);
     }
 
     if (slowdown >= cfg.stuck_level && avg_psnr < cfg.target_min_psnr) {
-      std::cerr << "Training appears stuck (PSNR=" << avg_psnr << ").\n";
+      std::cerr << "Training appears stuck (validation PSNR=" << avg_psnr << ").\n";
       return -2;
     }
   }
+
+  ensure(!best_checkpoint.empty(), "No checkpoint selected by validation");
+  torch::load(model, best_checkpoint, device);
+  auto test_ds = Bsd500Dataset(cfg, Bsd500Dataset::Split::Test).map(torch::data::transforms::Stack<>());
+  auto test_loader = torch::data::make_data_loader<torch::data::samplers::SequentialSampler>(
+      std::move(test_ds), torch::data::DataLoaderOptions().batch_size(cfg.test_batch).workers(cfg.num_workers));
+  const auto test = evaluate(model, *test_loader, cfg, device);
+  std::cout << "Test avg PSNR: " << test.mean_psnr() << " dB (checkpoint " << best_checkpoint << ")\n";
 
   return 0;
 }

@@ -2,109 +2,74 @@
 
 #include "espcn/common.h"
 #include "espcn/dataset.h"
+#include "espcn/metrics.h"
 #include "espcn/model.h"
 
-#include <cmath>
 #include <filesystem>
 #include <iostream>
-#include <limits>
 #include <regex>
 #include <string>
 
-namespace espcn
-{
+namespace espcn {
 
-	static double mse_to_psnr(double mse)
-	{
-		return 10.0 * std::log10(1.0 / mse);
-	}
+static std::string find_latest_checkpoint(const Config& cfg) {
+  const auto root = std::filesystem::path(cfg.model_dir);
+  const auto dir = root / run_name(cfg);
+  const std::regex checkpoint_pattern(
+      std::to_string(cfg.upscale) + "x_epochs\\([0-9]+\\).*_ckp([0-9]+)\\.pt");
 
-	static std::string find_latest_checkpoint(const Config& cfg) {
-	  const auto root = std::filesystem::path(cfg.model_dir);
-	  const auto dir = root / run_name(cfg);
-	  const bool exact_run = std::filesystem::exists(dir);
-	  const std::string scale_tag = std::to_string(cfg.upscale) + "x_epochs(";
-	  const std::regex checkpoint_pattern(".*_ckp([0-9]+)\\.pt$");
-	  auto find_best = [&](const auto& entries) {
-	    int best_epoch = -1;
-	    std::string best;
-	    for (const auto& entry : entries) {
-	      if (!entry.is_regular_file()) continue;
-	      const auto name = entry.path().filename().string();
-	      if (!exact_run && name.find(scale_tag) == std::string::npos) continue;
-	      if (!exact_run && cfg.separable && name.find("_separable") == std::string::npos) continue;
-	      std::smatch match;
-	      if (!std::regex_match(name, match, checkpoint_pattern)) continue;
-	      const int epoch = std::stoi(match[1].str());
-	      if (epoch > best_epoch) {
-	        best_epoch = epoch;
-	        best = entry.path().string();
-	      }
-	    }
-	    return best;
-	  };
+  auto find_best = [&](const auto& entries) {
+    int best_epoch = -1;
+    std::string best;
+    for (const auto& entry : entries) {
+      if (!entry.is_regular_file()) continue;
+      const auto name = entry.path().filename().string();
+      const bool separable = name.find("_separable_") != std::string::npos;
+      if (separable != cfg.separable) continue;
 
-	  if (exact_run) return find_best(std::filesystem::directory_iterator(dir));
-	  if (std::filesystem::exists(root)) return find_best(std::filesystem::recursive_directory_iterator(root));
-	  return {};
-	}
+      std::smatch match;
+      if (!std::regex_match(name, match, checkpoint_pattern)) continue;
+      const int epoch = std::stoi(match[1].str());
+      if (epoch > best_epoch) {
+        best_epoch = epoch;
+        best = entry.path().string();
+      }
+    }
+    return best;
+  };
 
-	int run_eval(const Config& cfg)
-	{
-		torch::manual_seed(cfg.seed);
-		torch::set_num_threads(cfg.threads);
+  if (std::filesystem::is_directory(dir)) {
+    auto exact = find_best(std::filesystem::directory_iterator(dir));
+    if (!exact.empty()) return exact;
+  }
+  if (std::filesystem::is_directory(root)) {
+    return find_best(std::filesystem::recursive_directory_iterator(root));
+  }
+  return {};
+}
 
-		auto device = pick_device(cfg.cuda);
+int run_eval(const Config& cfg) {
+  torch::manual_seed(cfg.seed);
+  torch::set_num_threads(cfg.threads);
 
-		ESPCN model(cfg.upscale, cfg.separable, cfg.dropout);
-		model->to(device);
-		model->eval();
+  const auto checkpoint = cfg.checkpoint.empty() ? find_latest_checkpoint(cfg) : cfg.checkpoint;
+  ensure(!checkpoint.empty(), "No compatible checkpoint found. Check --upscale and --separable, or provide --checkpoint.");
 
-	  std::string ckpt = cfg.checkpoint;
-	  if (ckpt.empty()) ckpt = find_latest_checkpoint(cfg);
-	  if (!ckpt.empty()) {
-	    std::cout << "Loading checkpoint: " << ckpt << "\n";
-	    torch::load(model, ckpt);
-	    model->to(device);
-	    model->eval();
-	  } else {
-	    std::cout << "Warning: no checkpoint provided/found; evaluating randomly initialized model.\n";
-	  }
+  const auto device = pick_device(cfg.cuda);
+  ESPCN model(cfg.upscale, cfg.separable, cfg.dropout);
+  model->to(device);
+  std::cout << "Loading checkpoint: " << checkpoint << "\n";
+  torch::load(model, checkpoint, device);
 
-		auto test = Bsd500Dataset(cfg, Bsd500Dataset::Split::Test).map(torch::data::transforms::Stack<>());
-		auto loader = torch::data::make_data_loader<torch::data::samplers::SequentialSampler>(
-			  std::move(test), torch::data::DataLoaderOptions().batch_size(cfg.test_batch).workers(cfg.num_workers));
+  auto test = Bsd500Dataset(cfg, Bsd500Dataset::Split::Test).map(torch::data::transforms::Stack<>());
+  auto loader = torch::data::make_data_loader<torch::data::samplers::SequentialSampler>(
+      std::move(test), torch::data::DataLoaderOptions().batch_size(cfg.test_batch).workers(cfg.num_workers));
+  const auto metrics = evaluate(model, *loader, cfg, device);
 
-		double sum_psnr = 0.0;
-		double max_mse = 0.0;
-		double min_mse = std::numeric_limits<double>::infinity();
-		std::size_t n = 0;
+  std::cout << "Avg PSNR: " << metrics.mean_psnr() << " dB\n";
+  std::cout << "Max MSE:  " << metrics.max_mse << "\n";
+  std::cout << "Min MSE:  " << metrics.min_mse << "\n";
+  return 0;
+}
 
-		torch::InferenceMode guard(true);
-		for (auto& batch : *loader)
-		{
-			auto x = batch.data.to(device, /*non_blocking=*/cfg.cuda);
-			auto y = batch.target.to(device, /*non_blocking=*/cfg.cuda);
-
-			if (cfg.channels_last)
-			{
-				x = x.contiguous(torch::MemoryFormat::ChannelsLast);
-				y = y.contiguous(torch::MemoryFormat::ChannelsLast);
-			}
-
-			auto out = model->forward(x);
-			auto mse = torch::mse_loss(out, y).item<double>();
-			max_mse = std::max(max_mse, mse);
-			min_mse = std::min(min_mse, mse);
-			sum_psnr += mse_to_psnr(mse);
-			n += 1;
-		}
-
-		const double avg = (n == 0) ? 0.0 : (sum_psnr / static_cast<double>(n));
-		std::cout << "Avg PSNR: " << avg << " dB\n";
-		std::cout << "Max MSE:  " << max_mse << "\n";
-		std::cout << "Min MSE:  " << min_mse << "\n";
-		return 0;
-	}
-
-} // namespace espcn
+}  // namespace espcn

@@ -84,8 +84,12 @@ Load checkpoints from trusted training runs. This includes the checkpoints evalu
 ./build/espcn_libtorch eval \
   --dataset-root ./dataset/BSDS500/images \
   --upscale 2 \
-  --batch 8
+  --separable 1 \
+  --test-batch 8
 ```
+
+Use the same scale and convolution type as the training run. Use `--checkpoint` to select a specific file.
+Training selects checkpoints by validation PSNR and reports held-out test PSNR for the selected checkpoint after training.
 
 ### Tune (random search)
 ```bash
