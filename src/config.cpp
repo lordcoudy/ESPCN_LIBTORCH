@@ -15,11 +15,10 @@ static std::string optimizer_tag(const std::string& opt) {
 	return opt;
 }
 
-std::string run_name(const Config& cfg, bool tuning_tag) {
+std::string run_name(const Config& cfg) {
 	std::ostringstream ss;
 	ss << cfg.upscale << "x_epochs(" << cfg.epochs << ")";
 	if (cfg.cuda) ss << "_cuda";
-	if (tuning_tag) ss << "_tuning";
 	if (cfg.mixed_precision) ss << "_mixed_precision";
 	if (cfg.scheduler) ss << "_with_scheduler";
 	if (cfg.separable) ss << "_separable";

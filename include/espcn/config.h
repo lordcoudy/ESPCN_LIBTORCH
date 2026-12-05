@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace espcn {
@@ -51,6 +52,6 @@ struct Config {
 };
 
 // Produces a stable, Python-like run name used for outputs/checkpoints.
-std::string run_name(const Config& cfg, bool tuning_tag);
+std::string run_name(const Config& cfg);
 
 }  // namespace espcn

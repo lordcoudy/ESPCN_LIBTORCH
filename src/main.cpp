@@ -3,17 +3,41 @@
 #include "espcn/train.h"
 #include "espcn/tune.h"
 
-#include "CLI11.hpp"
-
 #include <iostream>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 
 namespace
 {
+
+	std::unordered_map<std::string, std::string> parse_options(int argc, const char** argv)
+	{
+		if (argc < 2)
+			throw std::runtime_error("Missing subcommand (train|tune|eval)");
+
+		std::unordered_map<std::string, std::string> options;
+		for (int i = 2; i < argc; ++i)
+		{
+			std::string_view argument = argv[i];
+			if (argument.rfind("--", 0) != 0)
+				continue;
+			argument.remove_prefix(2);
+
+			const auto separator = argument.find('=');
+			if (separator != std::string_view::npos)
+				options.emplace(argument.substr(0, separator), argument.substr(separator + 1));
+			else if (i + 1 < argc && std::string_view(argv[i + 1]).rfind("--", 0) != 0)
+				options.emplace(argument, argv[++i]);
+			else
+				options.emplace(argument, "");
+		}
+		return options;
+	}
 
 	template <typename T>
 	T parse_num(const std::string& s)
@@ -137,21 +161,19 @@ int main(int argc, const char** argv)
 {
 	try
 	{
-		cli11_lite::App app("ESPCN LibTorch");
-		auto parsed = app.parse(argc, argv);
-
 		espcn::Config cfg;
-		apply_kv(cfg, parsed.kv);
+		apply_kv(cfg, parse_options(argc, argv));
+		const std::string_view subcommand = argv[1];
 
-		if (parsed.subcommand == "train")
+		if (subcommand == "train")
 		{
 			return espcn::run_train(cfg);
 		}
-		if (parsed.subcommand == "tune")
+		if (subcommand == "tune")
 		{
 			return espcn::run_tune(cfg);
 		}
-		if (parsed.subcommand == "eval")
+		if (subcommand == "eval")
 		{
 			return espcn::run_eval(cfg);
 		}

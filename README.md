@@ -4,9 +4,9 @@ LibTorch/C++ implementation of the ESPCN_PYTORCH project (training, tuning, eval
 
 ## Prerequisites
 - CMake >= 3.22
-- A C++17 compiler
-- LibTorch (PyTorch C++ distribution)
-- OpenCV (for image loading + Lanczos resize + augmentation)
+- A C++20 compiler
+- LibTorch 2.14.1 or later (PyTorch C++ distribution)
+- OpenCV 4.14.0 or later in the 4.x series (image loading, Lanczos resize, and augmentation)
 - Optional: CUDA-enabled LibTorch for GPU training
 
 ## Build (macOS/Linux)
@@ -16,7 +16,7 @@ brew install opencv
 ```
 
 1. Download LibTorch from https://pytorch.org (C++ distribution).
-2. Configure:
+2. Configure. Use a fresh build directory after upgrading the SDKs so CMake resolves the new headers and libraries together.
 
 ```bash
 cmake -S . -B build \
@@ -45,6 +45,8 @@ ln -s ../ESPCN_PYTORCH/dataset ./dataset
 
 ## Usage
 The main binary is `espcn_libtorch`.
+
+Load checkpoints from trusted training runs. This includes the checkpoints evaluation discovers automatically under `--model-dir`.
 
 ### Train
 ```bash

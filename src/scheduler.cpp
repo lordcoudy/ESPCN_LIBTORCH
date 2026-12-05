@@ -37,16 +37,7 @@ OneCycleScheduler::OneCycleScheduler(torch::optim::Optimizer& opt,
 
 void OneCycleScheduler::set_lr_(torch::optim::Optimizer& opt, double lr) {
   for (auto& group : opt.param_groups()) {
-    // Try common optimizer options.
-    if (auto* adam = dynamic_cast<torch::optim::AdamOptions*>(&group.options())) {
-      adam->lr(lr);
-    } else if (auto* adamw = dynamic_cast<torch::optim::AdamWOptions*>(&group.options())) {
-      adamw->lr(lr);
-    } else if (auto* sgd = dynamic_cast<torch::optim::SGDOptions*>(&group.options())) {
-      sgd->lr(lr);
-    } else {
-      // Fallback: try generic base (not all optimizers expose lr)
-    }
+    group.options().set_lr(lr);
   }
 }
 

@@ -49,9 +49,10 @@ static double mse_to_psnr(double mse) {
 }
 
 static void save_checkpoint(const Config& cfg, const ESPCN& model, int epoch) {
-  const auto out_dir = std::filesystem::path(cfg.model_dir) / run_name(cfg, /*tuning_tag=*/false);
+  const auto name = run_name(cfg);
+  const auto out_dir = std::filesystem::path(cfg.model_dir) / name;
   std::filesystem::create_directories(out_dir);
-  const std::string path = (out_dir / (run_name(cfg, false) + std::string("_ckp") + std::to_string(epoch) + ".pt")).string();
+  const std::string path = (out_dir / (name + "_ckp" + std::to_string(epoch) + ".pt")).string();
   torch::save(model, path);
   std::cout << "  Saved checkpoint: " << path << "\n";
 }
