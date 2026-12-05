@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 project(ESPCN_LIBTORCH LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
@@ -19,9 +19,9 @@ else()
   endif()
 endif()
 
-find_package(Torch REQUIRED)
+find_package(Torch 2.14.1 REQUIRED)
 
-find_package(OpenCV REQUIRED COMPONENTS core imgcodecs imgproc)
+find_package(OpenCV 4.14.0 REQUIRED COMPONENTS core imgcodecs imgproc)
 
 add_executable(espcn_libtorch
   src/main.cpp
@@ -38,7 +38,6 @@ add_executable(espcn_libtorch
 
 target_include_directories(espcn_libtorch PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/include
-  ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 
 target_link_libraries(espcn_libtorch PRIVATE ${TORCH_LIBRARIES})
@@ -47,8 +46,6 @@ target_link_libraries(espcn_libtorch PRIVATE ${OpenCV_LIBS})
 target_compile_definitions(espcn_libtorch PRIVATE
   $<$<CONFIG:Release>:NDEBUG>
 )
-
-set_property(TARGET espcn_libtorch PROPERTY CXX_STANDARD 17)
 
 if(APPLE)
   set_target_properties(espcn_libtorch PROPERTIES

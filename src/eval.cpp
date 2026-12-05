@@ -20,49 +20,33 @@ namespace espcn
 	}
 
 	static std::string find_latest_checkpoint(const Config& cfg) {
-	  const auto dir = std::filesystem::path(cfg.model_dir) / run_name(cfg, /*tuning_tag=*/false);
-	  if (!std::filesystem::exists(dir)) {
-	    // Fallback: search entire model_dir for a checkpoint matching the requested flags.
-	    const auto root = std::filesystem::path(cfg.model_dir);
-	    if (!std::filesystem::exists(root)) return "";
-
-	    std::regex re(".*_ckp([0-9]+)\\.pt$");
+	  const auto root = std::filesystem::path(cfg.model_dir);
+	  const auto dir = root / run_name(cfg);
+	  const bool exact_run = std::filesystem::exists(dir);
+	  const std::string scale_tag = std::to_string(cfg.upscale) + "x_epochs(";
+	  const std::regex checkpoint_pattern(".*_ckp([0-9]+)\\.pt$");
+	  auto find_best = [&](const auto& entries) {
 	    int best_epoch = -1;
 	    std::string best;
-
-	    const std::string must_have = std::to_string(cfg.upscale) + "x_epochs(";
-	    for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+	    for (const auto& entry : entries) {
 	      if (!entry.is_regular_file()) continue;
 	      const auto name = entry.path().filename().string();
-	      if (name.find(must_have) == std::string::npos) continue;
-	      if (cfg.separable && name.find("_separable") == std::string::npos) continue;
-	      std::smatch m;
-	      if (!std::regex_match(name, m, re)) continue;
-	      const int epoch = std::stoi(m[1].str());
+	      if (!exact_run && name.find(scale_tag) == std::string::npos) continue;
+	      if (!exact_run && cfg.separable && name.find("_separable") == std::string::npos) continue;
+	      std::smatch match;
+	      if (!std::regex_match(name, match, checkpoint_pattern)) continue;
+	      const int epoch = std::stoi(match[1].str());
 	      if (epoch > best_epoch) {
 	        best_epoch = epoch;
 	        best = entry.path().string();
 	      }
 	    }
 	    return best;
-	  }
+	  };
 
-	  std::regex re(".*_ckp([0-9]+)\\.pt$");
-	  int best_epoch = -1;
-	  std::string best;
-
-	  for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-	    if (!entry.is_regular_file()) continue;
-	    const auto name = entry.path().filename().string();
-	    std::smatch m;
-	    if (!std::regex_match(name, m, re)) continue;
-	    const int epoch = std::stoi(m[1].str());
-	    if (epoch > best_epoch) {
-	      best_epoch = epoch;
-	      best = entry.path().string();
-	    }
-	  }
-	  return best;
+	  if (exact_run) return find_best(std::filesystem::directory_iterator(dir));
+	  if (std::filesystem::exists(root)) return find_best(std::filesystem::recursive_directory_iterator(root));
+	  return {};
 	}
 
 	int run_eval(const Config& cfg)

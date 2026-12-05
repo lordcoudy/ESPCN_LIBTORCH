@@ -30,7 +30,6 @@ namespace espcn
 
 	private:
 		void init_weights_();
-		torch::Tensor reflect_pad_(torch::Tensor x, int pad) const;
 	};
 
 	TORCH_MODULE(ESPCN);
