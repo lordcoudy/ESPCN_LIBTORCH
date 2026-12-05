@@ -7,6 +7,7 @@
 #include "espcn/scheduler.h"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 
@@ -52,6 +53,17 @@ static std::string save_checkpoint(const Config& cfg, const ESPCN& model, int ep
   torch::save(model, path);
   std::cout << "  Saved checkpoint: " << path << "\n";
   return path;
+}
+
+static void record_best_checkpoint(const std::filesystem::path& checkpoint) {
+  const auto marker = checkpoint.parent_path() / best_checkpoint_marker;
+  auto pending = marker;
+  pending += ".tmp";
+  std::ofstream stream(pending);
+  stream << checkpoint.filename().string() << '\n';
+  stream.close();
+  ensure(stream.good(), "Could not record the validation checkpoint");
+  std::filesystem::rename(pending, marker);
 }
 
 int run_train(const Config& cfg) {
@@ -166,6 +178,7 @@ int run_train(const Config& cfg) {
     if (avg_psnr > best_psnr) {
       best_psnr = avg_psnr;
       best_checkpoint = save_checkpoint(cfg, model, epoch);
+      record_best_checkpoint(best_checkpoint);
     } else if (cfg.checkpoint_frequency > 0 && (epoch % cfg.checkpoint_frequency) == 0) {
       save_checkpoint(cfg, model, epoch);
     }

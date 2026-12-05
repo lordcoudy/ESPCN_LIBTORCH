@@ -12,6 +12,8 @@
 
 namespace espcn {
 
+inline constexpr auto best_checkpoint_marker = "best_checkpoint.txt";
+
 inline void ensure(bool cond, std::string_view msg) {
   if (!cond) throw std::runtime_error(std::string(msg));
 }

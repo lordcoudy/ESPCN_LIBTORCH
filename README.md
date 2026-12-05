@@ -88,8 +88,9 @@ Load checkpoints from trusted training runs. This includes the checkpoints evalu
   --test-batch 8
 ```
 
-Use the same scale and convolution type as the training run. Use `--checkpoint` to select a specific file.
-Training selects checkpoints by validation PSNR and reports held-out test PSNR for the selected checkpoint after training.
+Use the same scale and convolution type as the training run. Evaluation prefers the checkpoint selected by validation PSNR.
+Older runs without a selection record use the highest compatible checkpoint epoch. Use `--checkpoint` to select a specific file.
+Training also reports held-out test PSNR for the selected checkpoint after training.
 
 ### Tune (random search)
 ```bash

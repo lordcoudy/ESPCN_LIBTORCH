@@ -6,33 +6,43 @@
 #include "espcn/model.h"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <regex>
 #include <string>
+#include <utility>
 
 namespace espcn {
 
-static std::string find_latest_checkpoint(const Config& cfg) {
+static std::string find_checkpoint(const Config& cfg) {
   const auto root = std::filesystem::path(cfg.model_dir);
   const auto dir = root / run_name(cfg);
   const std::regex checkpoint_pattern(
       std::to_string(cfg.upscale) + "x_epochs\\([0-9]+\\).*_ckp([0-9]+)\\.pt");
 
   auto find_best = [&](const auto& entries) {
-    int best_epoch = -1;
+    std::pair<bool, int> best_rank{false, -1};
     std::string best;
     for (const auto& entry : entries) {
       if (!entry.is_regular_file()) continue;
-      const auto name = entry.path().filename().string();
+      auto path = entry.path();
+      auto name = path.filename().string();
+      const bool selected = name == best_checkpoint_marker;
+      if (selected) {
+        std::ifstream stream(path);
+        if (!std::getline(stream, name) || std::filesystem::path(name).filename() != name) continue;
+        path = path.parent_path() / name;
+        if (!std::filesystem::is_regular_file(path)) continue;
+      }
       const bool separable = name.find("_separable_") != std::string::npos;
       if (separable != cfg.separable) continue;
 
       std::smatch match;
       if (!std::regex_match(name, match, checkpoint_pattern)) continue;
-      const int epoch = std::stoi(match[1].str());
-      if (epoch > best_epoch) {
-        best_epoch = epoch;
-        best = entry.path().string();
+      const std::pair rank{selected, std::stoi(match[1].str())};
+      if (rank > best_rank) {
+        best_rank = rank;
+        best = path.string();
       }
     }
     return best;
@@ -52,7 +62,7 @@ int run_eval(const Config& cfg) {
   torch::manual_seed(cfg.seed);
   torch::set_num_threads(cfg.threads);
 
-  const auto checkpoint = cfg.checkpoint.empty() ? find_latest_checkpoint(cfg) : cfg.checkpoint;
+  const auto checkpoint = cfg.checkpoint.empty() ? find_checkpoint(cfg) : cfg.checkpoint;
   ensure(!checkpoint.empty(), "No compatible checkpoint found. Check --upscale and --separable, or provide --checkpoint.");
 
   const auto device = pick_device(cfg.cuda);
